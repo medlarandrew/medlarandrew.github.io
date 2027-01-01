@@ -14,13 +14,17 @@
     display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 8px 8px 16px;
     border-radius:14px;background:#fff;color:#0d2b36;font:15px -apple-system,sans-serif}
   .bar button{min-height:44px;padding:0 16px;border:0;border-radius:8px;background:#0d2b36;color:#fff;font:inherit}
+  .bar{flex-wrap:wrap}
+  .bar label{flex-basis:100%;display:flex;align-items:center;gap:10px;font-variant-numeric:tabular-nums}
+  .bar input{flex:1;min-width:0;height:44px;accent-color:#0d2b36}
+  .leaflet-bottom.leaflet-right{bottom:calc(env(safe-area-inset-bottom) + 104px)}
   .leaflet-top{top:env(safe-area-inset-top)}
   .leaflet-bottom{bottom:env(safe-area-inset-bottom)}
 </style>
 </head>
 <body>
 <div id="map"></div>
-<div class="bar"><span id="info">Tap the map for coordinates</span><button id="home">Whole map</button></div>
+<div class="bar"><label>Transparency <input id="fade" type="range" min="0" max="100" value="60"><output id="pct">60%</output></label><span id="info">Tap the map for coordinates</span><button id="home">Whole map</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
   const info = document.getElementById('info');
@@ -46,8 +50,15 @@
       return img;
     }
   });
-  new Satellite({opacity:0.4, tileSize:256, minNativeZoom:0, maxNativeZoom:5, minZoom:-1, maxZoom:7,
+  const satellite = new Satellite({opacity:0.4, tileSize:256, minNativeZoom:0, maxNativeZoom:5, minZoom:-1, maxZoom:7,
     bounds:world, attribution:'Map: gtadb.org'}).addTo(map);
+
+  const fade = document.getElementById('fade');
+  fade.oninput = () => {
+    satellite.setOpacity(1 - fade.value / 100);
+    document.getElementById('pct').textContent = fade.value + '%';
+  };
+  fade.oninput();
 
   const home = () => map.fitBounds(world);
   home();
