@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Leonida satellite</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  html,body{margin:0;height:100%;background:#0d2b36}
+  #map{position:fixed;inset:0;background:#0d2b36}
+  .bar{position:fixed;z-index:1000;left:12px;right:12px;bottom:calc(28px + env(safe-area-inset-bottom));
+    display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 8px 8px 16px;
+    border-radius:14px;background:#fff;color:#0d2b36;font:15px -apple-system,sans-serif}
+  .bar button{min-height:44px;padding:0 16px;border:0;border-radius:8px;background:#0d2b36;color:#fff;font:inherit}
+  .leaflet-top{top:env(safe-area-inset-top)}
+  .leaflet-bottom{bottom:env(safe-area-inset-bottom)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="bar"><span id="info">Tap the map for coordinates</span><button id="home">Whole map</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+  const info = document.getElementById('info');
+  // 1 map unit = 1 in-game meter; zoom 0 = 32 m per screen pixel
+  const crs = L.extend({}, L.CRS.Simple, {
+    transformation: new L.Transformation(1/32, 0, -1/32, 0)
+  });
+  const world = [[-13000,-13000],[13000,13000]];
+  const map = L.map('map', {crs, minZoom:-1, maxZoom:7, zoomSnap:0.25,
+    zoomControl:false, maxBounds:world, maxBoundsViscosity:0.5});
+
+  const Satellite = L.GridLayer.extend({
+    createTile(c, done) {
+      const img = document.createElement('img');
+      const m = 256 * 32 / 2 ** c.z;            // meters per tile
+      const center = (c.x + 0.5) * m + ',' + -(c.y + 0.5) * m;
+      img.alt = '';
+      img.onload = () => done(null, img);
+      img.onerror = () => { info.textContent = 'Some map images didn’t load'; done(new Error(), img); };
+      // 512 px image in a 256 px tile, so it stays sharp on a Retina screen
+      img.src = 'https://api.gtadb.org/staticmap?v=1&gta=6&maptype=satellite&size=512x512' +
+                '&zoom=' + (c.z + 1) + '&center=' + center;
+      return img;
+    }
+  });
+  new Satellite({opacity:0.4, tileSize:256, minNativeZoom:0, maxNativeZoom:5, minZoom:-1, maxZoom:7,
+    bounds:world, attribution:'Map: gtadb.org'}).addTo(map);
+
+  const home = () => map.fitBounds(world);
+  home();
+  document.getElementById('home').onclick = home;
+  map.on('click', e => info.textContent = 'x ' + e.latlng.lng.toFixed(0) + ', y ' + e.latlng.lat.toFixed(0));
+
+  // Hillshade built from the elevation API, drawn under the imagery
+  const STEP = 80, N = 26000 / STEP + 1;   // 326 x 326 samples
+  const Z = 6;                             // vertical exaggeration
+  const KEY = 'leonida-dem-80';
+  map.createPane('hill').style.zIndex = 150;
+
+  async function loadRow(r) {
+    const y = 13000 - r * STEP;            // row 0 is north
+    const url = 'https://api.gtadb.org/elevation?v=1&gta=6&path=-13000,' + y +
+                '|13000,' + y + '&samples=' + N;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.status !== 'OK' || data.results.length !== N)
+          throw new Error(data.error_message || data.status + ', ' + data.results.length + ' points');
+        return data.results.map(p => Math.round(p.elevation || 0));
+      } catch (e) { if (attempt === 3) throw e; }
+    }
+  }
+
+  async function loadElevation() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY));
+      if (saved && saved.length === N * N) return saved;
+    } catch (e) {}
+    const grid = new Array(N * N);
+    let next = 0, done = 0, failed = false;
+    await Promise.all(Array.from({length: 6}, async () => {
+      while (next < N && !failed) {
+        const r = next++;
+        try {
+          (await loadRow(r)).forEach((v, c) => grid[r * N + c] = v);
+        } catch (e) { failed = true; throw e; }
+        info.textContent = 'Loading terrain ' + Math.round(++done / N * 100) + '%';
+      }
+    }));
+    try { localStorage.setItem(KEY, JSON.stringify(grid)); } catch (e) {}
+    return grid;
+  }
+
+  function drawHillshade(grid) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = N;
+    const ctx = canvas.getContext('2d'), img = ctx.createImageData(N, N);
+    const at = (r, c) => grid[Math.min(N-1, Math.max(0, r)) * N + Math.min(N-1, Math.max(0, c))];
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+      const dx = (at(r, c+1) - at(r, c-1)) / (2 * STEP) * Z;
+      const dy = (at(r-1, c) - at(r+1, c)) / (2 * STEP) * Z;
+      // sun from the northwest, 45 degrees up
+      const light = Math.max(0, (0.5*dx - 0.5*dy + 0.707) / Math.hypot(dx, dy, 1));
+      const i = (r * N + c) * 4;
+      img.data[i] = img.data[i+1] = img.data[i+2] = 255 * light;
+      img.data[i+3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const edge = 13000 + STEP / 2;
+    L.imageOverlay(canvas.toDataURL(), [[-edge,-edge],[edge,edge]], {pane:'hill'}).addTo(map);
+  }
+
+  loadElevation()
+    .then(g => { drawHillshade(g); info.textContent = 'Tap the map for coordinates'; })
+    .catch(e => info.textContent = 'Terrain failed: ' + e.message);
+</script>
+</body>
+</html>
